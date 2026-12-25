@@ -1,0 +1,6 @@
+{
+  "name": "Indian Bike Rider: Open World",
+  "description": "Your Bike. Your Roads. Your India. Standalone 3D open-world Indian motorcycle simulator with five seamless regions, 18 customizable bikes, realistic traffic, weather, stunts, missions, and racing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
