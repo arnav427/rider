@@ -204,6 +204,12 @@ export function buildRavenCityWorld(opts?: {
   let fountainSpray: THREE.Points | null = null;
   let fountainSprayBase: Float32Array | null = null;
   let mansionGlowLight: THREE.PointLight | null = null;
+  let lastCullX = Number.NaN;
+  let lastCullZ = Number.NaN;
+  let lastCullDist = -1;
+  let cullAccum = 1;
+  let lastNightFactor = -1;
+  const gateSettled = new WeakSet<ManagedGateHinge>();
 
   // Subtle horizon ground skirt beyond the +/-180 m wire net so no void shows in the distance
   const skirtGeo = new THREE.PlaneGeometry(1600, 1600);
@@ -617,13 +623,21 @@ export function buildRavenCityWorld(opts?: {
     playerZ = 0,
     cullDist = 360
   ): void => {
-    // 1. Animate Hinge_CityGate_L/R and Hinge_MansionGate_L/R & update their live box colliders
+    // 1. Animate Hinge_CityGate_L/R and Hinge_MansionGate_L/R & update their live box colliders (skip once settled)
     for (let i = 0; i < managedHinges.length; i++) {
       const h = managedHinges[i];
       const isCityGate = h.spec.node.startsWith('Hinge_CityGate');
       const isOpen = isCityGate ? gates.cityGate : gates.mansionGate;
       const targetRad = isOpen ? h.openRad : 0;
-      h.currentRad = THREE.MathUtils.damp(h.currentRad, targetRad, 5.2, dt);
+      const diff = Math.abs(h.currentRad - targetRad);
+      if (diff < 0.0005 && gateSettled.has(h)) continue;
+      if (diff < 0.0005) {
+        h.currentRad = targetRad;
+        gateSettled.add(h);
+      } else {
+        gateSettled.delete(h);
+        h.currentRad = THREE.MathUtils.damp(h.currentRad, targetRad, 5.2, dt);
+      }
       h.node.rotation.y = h.baseY + h.currentRad;
 
       const aabb = computeRotatedGateLeafAabb(
@@ -637,12 +651,25 @@ export function buildRavenCityWorld(opts?: {
       colliderGrid.updateBox(h.spec.node, aabb.minX, aabb.maxX, aabb.minZ, aabb.maxZ);
     }
 
-    // 2. Distance culling for non-ground meshes (uses bounding sphere distance from player)
-    for (let i = 0; i < cullables.length; i++) {
-      const c = cullables[i];
-      const dist = Math.hypot(playerX - c.cx, playerZ - c.cz) - c.radius;
-      const vis = dist <= cullDist;
-      if (c.obj.visible !== vis) c.obj.visible = vis;
+    // 2. Distance culling for non-ground meshes (throttled: runs when player moves > 2 m, cullDist changes, or every 0.2 s)
+    cullAccum += dt;
+    const movedSq =
+      Number.isNaN(lastCullX)
+        ? Infinity
+        : (playerX - lastCullX) * (playerX - lastCullX) + (playerZ - lastCullZ) * (playerZ - lastCullZ);
+    if (movedSq > 4 || cullDist !== lastCullDist || cullAccum >= 0.2) {
+      lastCullX = playerX;
+      lastCullZ = playerZ;
+      lastCullDist = cullDist;
+      cullAccum = 0;
+      for (let i = 0; i < cullables.length; i++) {
+        const c = cullables[i];
+        const dx = playerX - c.cx;
+        const dz = playerZ - c.cz;
+        const reach = cullDist + c.radius;
+        const vis = dx * dx + dz * dz <= reach * reach;
+        if (c.obj.visible !== vis) c.obj.visible = vis;
+      }
     }
 
     // 3. Animated pool/fountain/park water ripples, fountain spray mist & dusk/night courtyard glow
@@ -652,26 +679,35 @@ export function buildRavenCityWorld(opts?: {
       waterBumpMaps[i].offset.y = (elapsed * speed * 0.65) % 1;
     }
     if (fountainSpray && fountainSprayBase) {
-      const attr = fountainSpray.geometry.getAttribute('position') as THREE.BufferAttribute;
-      const arr = attr.array as Float32Array;
-      const count = fountainSprayBase.length / 3;
-      for (let i = 0; i < count; i++) {
-        const ang = fountainSprayBase[i * 3] + elapsed * 0.45;
-        const t = (fountainSprayBase[i * 3 + 1] + elapsed * 0.85) % 1;
-        const ring = fountainSprayBase[i * 3 + 2] + t * 1.45;
-        arr[i * 3] = -112.0 + Math.cos(ang) * ring;
-        arr[i * 3 + 1] = 2.0 + Math.sin(t * Math.PI) * 1.95;
-        arr[i * 3 + 2] = 123.0 + Math.sin(ang) * ring;
+      const fdx = playerX + 112.0;
+      const fdz = playerZ - 123.0;
+      const nearFountain = fdx * fdx + fdz * fdz <= 75 * 75;
+      fountainSpray.visible = nearFountain;
+      if (nearFountain) {
+        const attr = fountainSpray.geometry.getAttribute('position') as THREE.BufferAttribute;
+        const arr = attr.array as Float32Array;
+        const count = fountainSprayBase.length / 3;
+        for (let i = 0; i < count; i++) {
+          const ang = fountainSprayBase[i * 3] + elapsed * 0.45;
+          const t = (fountainSprayBase[i * 3 + 1] + elapsed * 0.85) % 1;
+          const ring = fountainSprayBase[i * 3 + 2] + t * 1.45;
+          arr[i * 3] = -112.0 + Math.cos(ang) * ring;
+          arr[i * 3 + 1] = 2.0 + Math.sin(t * Math.PI) * 1.95;
+          arr[i * 3 + 2] = 123.0 + Math.sin(ang) * ring;
+        }
+        attr.needsUpdate = true;
       }
-      attr.needsUpdate = true;
     }
-    if (mansionGlowLight) {
-      mansionGlowLight.intensity = 1.5 + nightFactor * 28.0;
+    if (Math.abs(nightFactor - lastNightFactor) > 0.002) {
+      lastNightFactor = nightFactor;
+      if (mansionGlowLight) {
+        mansionGlowLight.intensity = 1.5 + nightFactor * 28.0;
+      }
+      const lampEm = 0.14 + nightFactor * 2.15;
+      for (let i = 0; i < lampMats.length; i++) lampMats[i].emissiveIntensity = lampEm;
+      const winEm = nightFactor * 0.56;
+      for (let i = 0; i < windowMats.length; i++) windowMats[i].emissiveIntensity = winEm;
     }
-    const lampEm = 0.14 + nightFactor * 2.15;
-    for (let i = 0; i < lampMats.length; i++) lampMats[i].emissiveIntensity = lampEm;
-    const winEm = nightFactor * 0.56;
-    for (let i = 0; i < windowMats.length; i++) windowMats[i].emissiveIntensity = winEm;
   };
 
   return {

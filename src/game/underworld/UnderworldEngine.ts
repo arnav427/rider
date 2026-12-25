@@ -238,6 +238,10 @@ export class UnderworldEngine {
     mansionGate: true,
   };
   private _sunDir = new THREE.Vector3(0.4, 0.5, 0.3).normalize();
+  private _tmpSize = new THREE.Vector2();
+  private _sunOffX = 65;
+  private _sunElevY = 95;
+  private _sunOffZ = 45;
   private lastFenceNotifyAt = -10;
   private audio = new UnderworldAudio();
   private callbacks: EngineCallbacks;
@@ -2019,7 +2023,7 @@ export class UnderworldEngine {
       this.sunLight.shadow.camera.bottom = -d;
       this.sunLight.shadow.camera.updateProjectionMatrix();
     }
-    const size = this.renderer.getSize(new THREE.Vector2());
+    const size = this.renderer.getSize(this._tmpSize);
     // Reserve multi-pass post-processing (half-res bloom + color grade) for Ultra preset only
     if (q === 'ultra' && !this.isSoftwareGl) {
       if (!this.postFx) this.postFx = createPostFx(this.renderer, this.scene, this.camera);
@@ -2055,19 +2059,13 @@ export class UnderworldEngine {
     this.sunLight.color.set(
       nf > 0.7 ? '#b7c9ec' : h > 16 && h < 19.5 ? '#ffcf98' : h > 5.5 && h < 8.5 ? '#ffdfb4' : '#fff2d8'
     );
-    const sunElevY = nf > 0.65 ? 78 : Math.max(32, Math.sin(sunAngle) * 105);
-    const sunOffX = nf > 0.65 ? -48 : Math.cos(sunAngle) * 82;
-    const sunOffZ = 44;
-    this.sunLight.position.set(this.px + sunOffX, sunElevY, this.pz + sunOffZ);
+    this._sunElevY = nf > 0.65 ? 78 : Math.max(32, Math.sin(sunAngle) * 105);
+    this._sunOffX = nf > 0.65 ? -48 : Math.cos(sunAngle) * 82;
+    this._sunOffZ = 44;
+    this.sunLight.position.set(this.px + this._sunOffX, this._sunElevY, this.pz + this._sunOffZ);
     this.sunLight.target.position.set(this.px, 0, this.pz);
     this.hemiLight.intensity = 0.46 + (1 - nf) * 0.48;
     this.rainPoints.visible = isRain;
-    this.skyDome.update(this.settings.timeOfDay, this.settings.weather, this.elapsed, this.px, this.pz);
-
-    this.gates.cityGate = this.cityGateOpen;
-    this.gates.mansionGate = this.mainGateOpen;
-    this.world.update(dt, this.elapsed, nf, this.gates, this.px, this.pz, this.streaming.getBudget().activeDetailDist);
-    this.interior.update(this.elapsed);
   }
 
   private notifyFenceHit(): void {
@@ -2149,17 +2147,6 @@ export class UnderworldEngine {
     const sigPhase = this.elapsed % 16;
     this.signalState = sigPhase < 6 ? 'ns_green' : sigPhase < 8 ? 'ns_yellow' : sigPhase < 14 ? 'ew_green' : 'ew_yellow';
 
-    const h = ((this.settings.timeOfDay % 24) + 24) % 24;
-    const nf = h >= 7.5 && h <= 17.5 ? 0 : h >= 20 || h <= 5.2 ? 1 : h > 17.5 ? (h - 17.5) / 2.5 : (7.5 - h) / 2.3;
-    this.gates.cityGate = this.cityGateOpen;
-    this.gates.mansionGate = this.mainGateOpen;
-    this.sunLight.position.set(this.px + 65, 95, this.pz + 45);
-    this.sunLight.target.position.set(this.px, 0, this.pz);
-    this.world.update(dt, this.elapsed, nf, this.gates, this.px, this.pz, this.streaming.getBudget().activeDetailDist);
-    this.interior.update(this.elapsed);
-    this.skyDome.update(this.settings.timeOfDay, this.settings.weather, this.elapsed, this.px, this.pz);
-    this.streaming.update(dt, this.px, this.pz);
-
     if (this.screen === 'playing') {
       if (this.settings.autoDayNight) {
         this.settings.timeOfDay = (this.settings.timeOfDay + dt * 0.04) % 24;
@@ -2187,11 +2174,23 @@ export class UnderworldEngine {
         this.updatePlayCamera(dt);
       }
     } else {
+      this.sunLight.position.set(this.px + this._sunOffX, this._sunElevY, this.pz + this._sunOffZ);
+      this.sunLight.target.position.set(this.px, 0, this.pz);
       this.updateTrafficVehicles(dt);
       this.updateNpcs(dt);
       this.updateTitleCamera(dt);
       this.audio.update({ inVehicle: false, engineStyle: 'car', speedRatio: 0, throttle: false, horn: false, wantedLevel: 0, dt });
     }
+
+    // Update world, gates, interior, skyDome, and streaming STRICTLY ONCE per frame after player movement
+    const h = ((this.settings.timeOfDay % 24) + 24) % 24;
+    const nf = h >= 7.5 && h <= 17.5 ? 0 : h >= 20 || h <= 5.2 ? 1 : h > 17.5 ? (h - 17.5) / 2.5 : (7.5 - h) / 2.3;
+    this.gates.cityGate = this.cityGateOpen;
+    this.gates.mansionGate = this.mainGateOpen;
+    this.world.update(dt, this.elapsed, nf, this.gates, this.px, this.pz, this.streaming.getBudget().activeDetailDist);
+    this.interior.update(this.elapsed);
+    this.skyDome.update(this.settings.timeOfDay, this.settings.weather, this.elapsed, this.px, this.pz);
+    this.streaming.update(dt, this.px, this.pz);
 
     if (this.notifTimer > 0) {
       this.notifTimer -= dt;
@@ -2252,7 +2251,7 @@ export class UnderworldEngine {
     }
 
     this.hudTimer += dt;
-    if (this.screen === 'playing' && this.hudTimer >= 0.075) {
+    if (this.screen === 'playing' && this.hudTimer >= 0.1) {
       this.hudTimer = 0;
       this.emitHud();
     }
@@ -2270,7 +2269,7 @@ export class UnderworldEngine {
     const baseCap =
       q === 'ultra' ? Math.min(dpr, 2) : q === 'high' ? Math.min(dpr, 1.5) : q === 'medium' ? Math.min(dpr, 1.25) : 1;
     this.renderer.setPixelRatio(Math.max(0.7, baseCap * this.dynResScale));
-    const size = this.renderer.getSize(new THREE.Vector2());
+    const size = this.renderer.getSize(this._tmpSize);
     this.postFx?.resize(size.x, size.y);
   }
 

@@ -80,6 +80,7 @@ export class NpcActor {
   private isSeated = false;
   private feetHidden = false;
   private throttleAccum = 0;
+  private seatedFootCheckTimer = 0;
   private nearNoCull = false;
 
   private shadowMesh: THREE.Mesh | null = null;
@@ -232,6 +233,7 @@ export class NpcActor {
     this.moveSpeed = 0;
     this.moveTargetClip = 'Idle';
     this.throttleAccum = 0;
+    this.seatedFootCheckTimer = 0;
     this.setFeetHidden(false);
     if (this.shadowMesh) this.shadowMesh.visible = true;
     this.root.rotation.set(0, 0, 0);
@@ -278,6 +280,7 @@ export class NpcActor {
     this.isSeated = seated;
     if (this.shadowMesh) this.shadowMesh.visible = !seated && !this.isDead;
     if (seated) {
+      this.seatedFootCheckTimer = 0.5;
       if (!this.isDead) this.playClip('Drive', NPC_CROSSFADE_SEC, true);
       if (carFloorWorldY !== undefined && this.footBones.length > 0 && this.cloned) {
         this.root.updateMatrixWorld(true);
@@ -387,17 +390,21 @@ export class NpcActor {
       if (runAct) {
         runAct.setEffectiveTimeScale(Math.max(0.65, Math.min(2.0, speed / 4.2)));
       }
-    } else if (this.isSeated && !this.isDead && carFloorWorldY !== undefined && this.footBones.length > 0 && this.cloned) {
-      this.root.updateMatrixWorld(true);
-      let clipping = false;
-      for (let i = 0; i < this.footBones.length; i++) {
-        this.footBones[i].getWorldPosition(_footWorld);
-        if (_footWorld.y < carFloorWorldY + 0.14) {
-          clipping = true;
-          break;
+    } else if (this.isSeated && !this.isDead && carFloorWorldY !== undefined && this.footBones.length > 0 && this.cloned && distToPlayer <= 25) {
+      this.seatedFootCheckTimer -= dt;
+      if (this.seatedFootCheckTimer <= 0) {
+        this.seatedFootCheckTimer = 0.5;
+        this.root.updateMatrixWorld(true);
+        let clipping = false;
+        for (let i = 0; i < this.footBones.length; i++) {
+          this.footBones[i].getWorldPosition(_footWorld);
+          if (_footWorld.y < carFloorWorldY + 0.14) {
+            clipping = true;
+            break;
+          }
         }
+        this.setFeetHidden(clipping);
       }
-      this.setFeetHidden(clipping);
     }
 
     // 4. Throttle mixer updates beyond 30 m to 10 fps (0.1 s step)
